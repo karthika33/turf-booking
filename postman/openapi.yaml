@@ -1,0 +1,387 @@
+openapi: 3.1.0
+info:
+  title: Boundary Turf Booking API
+  version: 1.0.0
+  description: |
+    API contract for single-turf cricket reservations, authentication, and administration.
+    Players reserve any number of consecutive available hourly slots, the booking is confirmed
+    immediately, and payment is collected at the venue.
+servers:
+  - url: http://localhost:4000
+    description: Local development
+paths:
+  /api/health:
+    get:
+      summary: Check API and MySQL availability
+      responses:
+        "200":
+          description: API and database are available
+        "503":
+          description: MySQL is unavailable or the schema is not initialized
+  /api/turfs:
+    get:
+      summary: Get the configured active turf
+      parameters:
+        - in: query
+          name: city
+          schema:
+            type: string
+          required: false
+      responses:
+        "200":
+          description: The configured turf, or an empty list if it is inactive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TurfList"
+  /api/turfs/{turfId}:
+    get:
+      summary: Get the configured active turf
+      parameters:
+        - $ref: "#/components/parameters/TurfId"
+      responses:
+        "200":
+          description: Turf details
+        "404":
+          description: Turf is missing or inactive
+  /api/slots:
+    get:
+      summary: List one-hour availability slots for a turf and date
+      parameters:
+        - in: query
+          name: turfId
+          required: true
+          schema:
+            type: integer
+        - in: query
+          name: date
+          required: true
+          schema:
+            type: string
+            format: date
+      responses:
+        "200":
+          description: Slot availability; past same-day and already-reserved slots are unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Slot"
+        "400":
+          description: Invalid query
+        "404":
+          description: Turf is missing or inactive
+  /api/auth/register:
+    post:
+      summary: Create an account and start a session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name:
+                  type: string
+                  minLength: 2
+                  maxLength: 80
+                email:
+                  type: string
+                  format: email
+                phone:
+                  type: string
+                  maxLength: 24
+                password:
+                  type: string
+                  minLength: 10
+                  maxLength: 128
+      responses:
+        "201":
+          description: Account created; HttpOnly session cookie set
+        "400":
+          description: Registration details are invalid
+        "409":
+          description: Email is already registered
+  /api/auth/login:
+    post:
+      summary: Authenticate and start a session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+      responses:
+        "200":
+          description: User profile and HttpOnly session cookie
+        "401":
+          description: Invalid credentials
+  /api/auth/logout:
+    post:
+      summary: Clear the session cookie
+      responses:
+        "200":
+          description: Signed out
+  /api/auth/me:
+    get:
+      summary: Get the current session profile, or null when signed out
+      responses:
+        "200":
+          description: User profile, or null when the session is missing or expired
+  /api/bookings:
+    get:
+      summary: List the current user's bookings
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Bookings, including pending, expired, confirmed, or cancelled states
+        "401":
+          description: Session is missing or expired
+    post:
+      summary: Confirm a reservation for consecutive available hours; payment is due at the venue
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [turfId, date, startTime]
+              properties:
+                turfId:
+                  type: integer
+                date:
+                  type: string
+                  format: date
+                startTime:
+                  type: string
+                  pattern: "^(0[6-9]|1\\d|2[0-2]):00$"
+                durationHours:
+                  type: integer
+                  minimum: 1
+                  default: 1
+                  description: Consecutive hourly slots, ending no later than 23:00; defaults to one hour
+      responses:
+        "201":
+          description: Booking confirmed; payment status remains pending until payment at the venue
+        "400":
+          description: Invalid or past slot
+        "401":
+          description: Session is missing or expired
+        "409":
+          description: Slot was taken or is currently being booked
+        "404":
+          description: Turf is missing, inactive, or not the configured turf
+  /api/payments/checkout:
+    post:
+      summary: Start payment for a booking
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bookingId]
+              properties:
+                bookingId:
+                  type: integer
+      responses:
+        "503":
+          description: No payment provider has been selected or configured
+  /api/admin/summary:
+    get:
+      summary: Retrieve admin dashboard metrics
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Turf status, registered players, upcoming bookings, and confirmed booking value
+        "401":
+          description: Session is missing or expired
+        "403":
+          description: Administrator access required
+  /api/admin/turfs:
+    get:
+      summary: Get the configured turf
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The one managed turf, including its active status
+        "403":
+          description: Administrator access required
+  /api/admin/turfs/{turfId}:
+    parameters:
+      - $ref: "#/components/parameters/TurfId"
+    patch:
+      summary: Update the configured turf details or hourly price
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                name: { type: string }
+                city: { type: string }
+                area: { type: string }
+                address: { type: string }
+                description: { type: string }
+                pricePerHour: { type: number, exclusiveMinimum: 0 }
+                imageUrl: { type: string }
+                amenities: { type: array, items: { type: string } }
+                surface: { type: string }
+                capacity: { type: integer }
+                isActive: { type: boolean }
+      responses:
+        "200":
+          description: Turf updated
+        "400":
+          description: Invalid update
+        "403":
+          description: Administrator access required
+        "404":
+          description: Turf not found
+  /api/admin/bookings:
+    get:
+      summary: List recent bookings for the configured turf
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Booking list including player, time range, amount, payment status, and booking status
+        "403":
+          description: Administrator access required
+  /api/admin/bookings/{bookingId}:
+    patch:
+      summary: Cancel a booking
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: path
+          name: bookingId
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  const: cancelled
+      responses:
+        "200":
+          description: Booking cancelled
+        "403":
+          description: Administrator access required
+        "404":
+          description: Active booking not found
+  /api/admin/users:
+    get:
+      summary: List recent user accounts
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: User list
+        "403":
+          description: Administrator access required
+  /api/admin/users/{userId}/role:
+    patch:
+      summary: Change a user's role
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role:
+                  type: string
+                  enum: [user, admin]
+      responses:
+        "200":
+          description: User role changed
+        "400":
+          description: Invalid role or attempt to change the current admin
+        "403":
+          description: Administrator access required
+        "404":
+          description: User not found
+components:
+  parameters:
+    TurfId:
+      in: path
+      name: turfId
+      required: true
+      schema:
+        type: integer
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: boundary_session
+  schemas:
+    Turf:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        city: { type: string }
+        area: { type: string }
+        address: { type: string }
+        description: { type: string }
+        price_per_hour: { type: number }
+        rating: { type: number }
+        review_count: { type: integer }
+        image_url: { type: string }
+        amenities: { type: array, items: { type: string } }
+        surface: { type: string }
+        capacity: { type: integer }
+    TurfList:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Turf"
+    Slot:
+      type: object
+      required: [start, end, available, price]
+      properties:
+        start: { type: string }
+        end: { type: string }
+        available: { type: boolean }
+        price: { type: number }
